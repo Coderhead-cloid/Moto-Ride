@@ -14,7 +14,7 @@ class AssetErrorBoundary extends React.Component {
   }
   render() {
     if (this.state.error) {
-      console.error('Failed to load GLB:', this.props.file, this.state.error);
+      console.error('ASSET LOAD ERROR:', this.props.file, this.state.error);
       return null;
     }
     return this.props.children;
@@ -29,14 +29,14 @@ function RepsolRiderMesh() {
   const preparedRider = useMemo(() => {
     const outer = new THREE.Group();
     const clone = gltf.scene.clone(true);
-    // Per asset-manifest.json: export_forward is +Z -> flip PI to face -Z forward down the road!
+
+    // Per asset-manifest.json: export_forward is +Z -> flip Math.PI to face -Z down the road!
     clone.rotation.y = Math.PI;
     clone.updateMatrixWorld(true);
 
     const box = new THREE.Box3().setFromObject(clone);
     const size = box.getSize(new THREE.Vector3());
-    // Scale cleanly to realistic human rider height (~1.75m standing)
-    const scale = 1.75 / Math.max(size.y, 0.001);
+    const scale = 1.62 / Math.max(size.y, 0.001);
     clone.scale.setScalar(scale);
     clone.updateMatrixWorld(true);
 
@@ -46,32 +46,34 @@ function RepsolRiderMesh() {
     clone.position.z -= center.z;
     clone.position.y -= scaled.min.y;
 
+    let count = 0;
     clone.traverse((child) => {
       if (child.isMesh) {
+        count++;
         child.castShadow = true;
         child.receiveShadow = true;
         child.frustumCulled = false;
         if (child.material && child.material.isMeshStandardMaterial) {
           child.material.side = THREE.DoubleSide;
-          child.material.envMapIntensity = 0.75;
+          child.material.envMapIntensity = 0.85;
           child.material.needsUpdate = true;
         }
       }
     });
 
     outer.add(clone);
-    console.log(`[Assets] Loaded rider GLB: /glb/CH_RepsolRider.glb (height=${size.y.toFixed(2)}m)`);
+    console.log(`[Rider] CH_RepsolRider.glb ready | meshes=${count} | rawH=${size.y.toFixed(2)}m | scale=${scale.toFixed(3)}`);
     return outer;
   }, [gltf]);
 
-  // Hide rider in FIRST_PERSON so helmet never blocks camera; seat on bike in THIRD_PERSON!
   useFrame(() => {
     if (!riderRef.current) return;
     const s = useGameStore.getState();
+    // Always visible in 3rd-person on the bike; hidden in 1st-person so helmet never clips camera!
     if (s.mode === 'ON_BIKE') {
       riderRef.current.visible = s.cameraMode === 'THIRD_PERSON';
-      riderRef.current.position.set(0, 0.16, 0.18);
-      riderRef.current.rotation.set(0.24 + Math.min(0.14, s.speed / 950), 0, 0);
+      riderRef.current.position.set(0, 0.34, 0.22);
+      riderRef.current.rotation.set(0.26 + Math.min(0.1, Math.abs(s.speed) / 900), 0, 0);
     } else {
       riderRef.current.visible = false;
     }
@@ -84,9 +86,9 @@ function RepsolRiderMesh() {
   );
 }
 
-// Dust trail behind rear tire when riding on dirt/sandy shoulders
+// Dust trail behind rear tire on dirt shoulders
 function ShoulderDust() {
-  const count = 32;
+  const count = 28;
   const { geo, vel } = useMemo(() => {
     const g = new THREE.BufferGeometry();
     const pos = new Float32Array(count * 3);
@@ -129,14 +131,13 @@ function ShoulderDust() {
 
   return (
     <points geometry={geo}>
-      <pointsMaterial color="#c9b08a" size={0.28} transparent opacity={0.55} depthWrite={false} />
+      <pointsMaterial color="#c9b08a" size={0.26} transparent opacity={0.55} depthWrite={false} />
     </points>
   );
 }
 
 function createAutoPBRMaterial(meshName, bikeTankHex) {
   const n = (meshName || '').toLowerCase();
-
   if (n.includes('tank') || n.includes('fairing') || n.includes('panel') || n.includes('cowl') || n.includes('fender') || n.includes('shroud') || n.includes('body')) {
     return new THREE.MeshPhysicalMaterial({ color: bikeTankHex, metalness: 0.42, roughness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.08, side: THREE.DoubleSide });
   }
@@ -168,7 +169,8 @@ function LoadedMotorcycle({ bike }) {
     const rawBox = new THREE.Box3().setFromObject(clone);
     const rawSize = rawBox.getSize(new THREE.Vector3());
 
-    let rotY = Math.PI;
+    // Preserve glTF -Z forward orientation; rotate PI/2 only if exported sideways (X > Z)
+    let rotY = 0;
     if (rawSize.x > rawSize.z) rotY = Math.PI / 2;
     clone.rotation.y = rotY;
     clone.updateMatrixWorld(true);
@@ -184,7 +186,7 @@ function LoadedMotorcycle({ bike }) {
     const center = finalBox.getCenter(new THREE.Vector3());
     clone.position.x -= center.x;
     clone.position.z -= center.z;
-    clone.position.y -= finalBox.min.y - 0.02;
+    clone.position.y -= finalBox.min.y;
 
     const wheels = [];
     let meshCount = 0;
@@ -213,7 +215,7 @@ function LoadedMotorcycle({ bike }) {
     });
 
     outer.add(clone);
-    console.log(`[Motorcycle] Ready: ${bike.file} | meshes=${meshCount} | wheels=${wheels.length} | scale=${scale.toFixed(3)}`);
+    console.log(`[Motorcycle] Ready: ${bike.file} | meshes=${meshCount} | scale=${scale.toFixed(3)} | rotY=${rotY.toFixed(2)}`);
     return { preparedGroup: outer, wheelMeshes: wheels };
   }, [gltf, bike]);
 
@@ -229,15 +231,13 @@ function LoadedMotorcycle({ bike }) {
     rigRef.current.rotation.order = 'YXZ';
     rigRef.current.rotation.y = s.bikeTransform.rotationY;
     rigRef.current.rotation.z = s.mode === 'ON_FOOT' ? 0.095 : s.lean;
-    rigRef.current.rotation.x = s.mode === 'ON_BIKE' ? s.pitch + Math.sin(t * 7.2) * 0.0025 * (s.speed / 160) : 0;
+    rigRef.current.rotation.x = s.mode === 'ON_BIKE' ? s.pitch + Math.sin(t * 7.2) * 0.002 * (s.speed / 160) : 0;
 
-    // Spin detected wheel meshes with speed
     const omega = (s.speed / 3.6) / 0.34;
     for (let i = 0; i < wheelMeshes.length; i++) {
       wheelMeshes[i].rotation.x -= omega * dt;
     }
 
-    // Headlight beam toggle
     if (headlightRef.current) headlightRef.current.intensity = s.headlightsOn ? 24 : 0;
     if (beamMatRef.current) beamMatRef.current.opacity = s.headlightsOn ? 0.14 : 0;
   });
@@ -245,18 +245,12 @@ function LoadedMotorcycle({ bike }) {
   return (
     <group ref={rigRef} name="player_motorcycle">
       <primitive object={preparedGroup} />
-
-      {/* Real CH_RepsolRider.glb seated on the bike in 3rd-person! */}
       <AssetErrorBoundary file="/glb/CH_RepsolRider.glb">
         <React.Suspense fallback={null}>
           <RepsolRiderMesh />
         </React.Suspense>
       </AssetErrorBoundary>
-
-      {/* Gravel shoulder dust trail */}
       <ShoulderDust />
-
-      {/* Headlight cone & spotlight (L key or auto on Sunset/Night) */}
       <pointLight ref={headlightRef} position={[0, 1.05, -1.6]} distance={32} intensity={0} color="#fff1c4" />
       <mesh position={[0, 0.85, -11]} rotation={[Math.PI / 2, 0, 0]}>
         <coneGeometry args={[3.4, 20, 14, 1, true]} />

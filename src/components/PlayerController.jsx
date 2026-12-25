@@ -2,10 +2,42 @@ import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BIKES, CHECKPOINTS, ROADSIDE_STOPS, useGameStore } from '../store/useGameStore';
+import { worldPhysics } from './Environment';
 import { audioEngine } from '../utils/audio';
 
 const _camTarget = new THREE.Vector3();
 const _lookAt = new THREE.Vector3();
+const _rayOrigin = new THREE.Vector3();
+const _rayDown = new THREE.Vector3(0, -1, 0);
+const _raycaster = new THREE.Raycaster();
+
+function sampleGroundHeight(x, z, fallbackY = 0) {
+  const roadHits = worldPhysics.roadMeshes.length > 0
+    ? (() => {
+        _rayOrigin.set(x, fallbackY + 45, z);
+        _raycaster.set(_rayOrigin, _rayDown);
+        return _raycaster.intersectObjects(worldPhysics.roadMeshes, false);
+      })()
+    : [];
+
+  if (roadHits.length > 0) {
+    return { y: roadHits[0].point.y, onRoad: true };
+  }
+
+  const solidHits = worldPhysics.solidMeshes.length > 0
+    ? (() => {
+        _rayOrigin.set(x, fallbackY + 45, z);
+        _raycaster.set(_rayOrigin, _rayDown);
+        return _raycaster.intersectObjects(worldPhysics.solidMeshes, false);
+      })()
+    : [];
+
+  if (solidHits.length > 0) {
+    return { y: solidHits[0].point.y, onRoad: false };
+  }
+
+  return { y: fallbackY, onRoad: false };
+}
 
 export function PlayerController() {
   const { camera, gl, size } = useThree();
@@ -13,8 +45,8 @@ export function PlayerController() {
   const hudSyncRef = useRef(0);
   const lastGearRef = useRef(1);
   const lastBikeRef = useRef('');
+  const lastEnvRef = useRef('');
 
-  // Smooth multi-touch safe mouse/touch drag look (works for ON_FOOT right-side look & 3rd-person orbit!)
   useEffect(() => {
     const dom = gl.domElement;
     const onDown = (e) => {
@@ -68,13 +100,20 @@ export function PlayerController() {
     };
   }, [gl]);
 
-  // Smooth damped physics & dual camera loop (ZERO React setState inside useFrame!)
   useFrame((state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const s = useGameStore.getState();
     const t = state.clock.elapsedTime;
 
-    // Responsive FOV for portrait phones vs landscape desktop
+    // Reset bike cleanly onto start of real road when route changes
+    if (s.selectedEnvId !== lastEnvRef.current) {
+      lastEnvRef.current = s.selectedEnvId;
+      s.bikeTransform.position = [0, 0.05, -8];
+      s.bikeTransform.rotationY = 0;
+      s.speed = 0;
+      s.checkpointIdx = 0;
+    }
+
     const aspect = size.width / Math.max(1, size.height);
     const wantFov = s.cameraMode === 'FIRST_PERSON' && aspect < 0.85 ? 78 : aspect < 0.85 ? 70 : 58;
     if (Math.abs(camera.fov - wantFov) > 0.2) {
@@ -89,10 +128,6 @@ export function PlayerController() {
       let steer = s.steerAngle;
       let odo = s.odometerKm;
 
-      // Surface awareness: asphalt central corridor vs dirt/sandy shoulders
-      const isOffRoad = Math.abs(bx) > 5.8;
-      s.isOffRoad = isOffRoad;
-
       if (s.started) {
         const boost = s.input.sprint ? 1.15 : 1.0;
         const targetThrottle = s.input.forward ? 1 : 0;
@@ -101,49 +136,64 @@ export function PlayerController() {
         s.brake = THREE.MathUtils.damp(s.brake, targetBrake, 10, dt);
 
         if (s.throttle > 0.05) {
-          const dragPenalty = isOffRoad ? 0.72 : 1.0;
-          speed += 36 * boost * dragPenalty * s.throttle * (1 - speed / (isOffRoad ? 140 : 205)) * dt;
+          const dragPenalty = s.isOffRoad ? 0.72 : 1.0;
+          speed += 36 * boost * dragPenalty * s.throttle * (1 - speed / (s.isOffRoad ? 130 : 200)) * dt;
         }
         if (s.brake > 0.05) {
-          if (speed > 2) {
-            speed -= (58 * s.brake + (isOffRoad ? 10 : 0)) * dt;
-          } else {
-            speed = Math.max(-14, speed - 18 * s.brake * dt);
-          }
+          if (speed > 2) speed -= 58 * s.brake * dt;
+          else speed = Math.max(-12, speed - 18 * s.brake * dt);
         }
         if (!s.input.forward && !s.input.backward) {
-          // Natural engine braking & coasting drag
-          const drag = isOffRoad ? 1.45 : 0.65;
-          speed = THREE.MathUtils.damp(speed, 0, drag, dt);
+          speed = THREE.MathUtils.damp(speed, 0, s.isOffRoad ? 1.5 : 0.7, dt);
           if (Math.abs(speed) < 0.2) speed = 0;
         }
-        speed = Math.max(-14, Math.min(160, speed));
+        speed = Math.max(-12, Math.min(160, speed));
 
-        // Exponentially damped steering with speed-sensitive turn radius
         const steerTarget = (s.input.left ? 1 : 0) - (s.input.right ? 1 : 0);
-        steer = THREE.MathUtils.damp(steer, steerTarget, 7.5, dt);
+        steer = THREE.MathUtils.damp(steer, steerTarget, 8, dt);
 
         const speedAbs = Math.abs(speed);
         if (speedAbs > 0.5) {
           const dir = speed >= 0 ? 1 : -1;
-          // Tighter turning at low speeds, wider stable carving lean at high speeds
-          const turnRate = THREE.MathUtils.lerp(1.45, 0.72, Math.min(1, speedAbs / 120));
+          const turnRate = THREE.MathUtils.lerp(1.5, 0.78, Math.min(1, speedAbs / 110));
           rotY += steer * dir * turnRate * dt;
         }
 
         const fwdX = -Math.sin(rotY);
         const fwdZ = -Math.cos(rotY);
         const ms = speed / 3.6;
-        const nx = Math.max(-520, Math.min(520, bx + fwdX * ms * dt));
-        const nz = Math.max(-520, Math.min(520, bz + fwdZ * ms * dt));
+        let nx = bx + fwdX * ms * dt;
+        let nz = bz + fwdZ * ms * dt;
 
-        s.bikeTransform.position[0] = nx;
-        s.bikeTransform.position[1] = by;
-        s.bikeTransform.position[2] = nz;
-        s.bikeTransform.rotationY = rotY;
-        odo += Math.abs(ms * dt) / 1000;
+        // Clamp cleanly inside real road/valley bounds so bike NEVER drives off the world edge
+        const b = worldPhysics.bounds;
+        if (nz < b.minZ) { nz = b.minZ; speed *= 0.4; }
+        if (nz > b.maxZ) { nz = b.maxZ; speed *= 0.4; }
+        if (nx < b.minX - 6) { nx = b.minX - 6; speed *= 0.5; }
+        if (nx > b.maxX + 6) { nx = b.maxX + 6; speed *= 0.5; }
+
+        // Raycast straight down onto the REAL GLB road/terrain!
+        const sample = sampleGroundHeight(nx, nz, by);
+        const slopeJump = sample.y - by;
+
+        // Block clipping straight into vertical cliffs/mountain walls!
+        if (slopeJump > 1.35) {
+          nx = bx;
+          nz = bz;
+          speed *= 0.2;
+        } else {
+          s.isOffRoad = !sample.onRoad;
+          const nextY = THREE.MathUtils.damp(by, sample.y, 18, dt);
+          s.bikeTransform.position[0] = nx;
+          s.bikeTransform.position[1] = nextY;
+          s.bikeTransform.position[2] = nz;
+          s.bikeTransform.rotationY = rotY;
+          odo += Math.abs(ms * dt) / 1000;
+        }
       } else {
         steer = THREE.MathUtils.damp(steer, 0, 6, dt);
+        const sample = sampleGroundHeight(bx, bz, by);
+        s.bikeTransform.position[1] = THREE.MathUtils.damp(by, sample.y, 15, dt);
       }
 
       const speedAbs = Math.abs(s.speed);
@@ -153,37 +203,30 @@ export function PlayerController() {
         lastGearRef.current = gear;
       }
 
-      // Sync bike-specific engine sound profile
       if (s.selectedBikeId !== lastBikeRef.current) {
         lastBikeRef.current = s.selectedBikeId;
         const bCfg = BIKES.find((b) => b.id === s.selectedBikeId);
         audioEngine.setEngineProfile(bCfg?.engineProfile || 'twin_deep');
       }
 
-      // Survival loop: gentle Fuel & high-altitude Warmth drain while riding
       if (s.started && speedAbs > 1) {
         s.fuel = Math.max(0, s.fuel - (speedAbs / 3.6) * dt * 0.045);
         s.warmth = Math.max(0, s.warmth - dt * 0.25);
       }
 
-      // Checkpoint progression
       const curCp = CHECKPOINTS[s.checkpointIdx];
       if (curCp && s.bikeTransform.position[2] <= curCp.z + 6) {
         s.checkpointIdx = Math.min(CHECKPOINTS.length - 1, s.checkpointIdx + 1);
         useGameStore.getState().showToast(`✅ Reached ${curCp.name}!`);
         audioEngine.playChime();
       }
+
       const span = 160 / 5;
       const frac = speedAbs < 1 ? 0 : (speedAbs % span) / span;
       const targetRpm = Math.min(8500, 1100 + (speedAbs < 1 ? 0 : 1700 + frac * 5400) + s.throttle * 420);
       const rpm = THREE.MathUtils.damp(s.rpm, targetRpm, 9, dt);
-
-      const targetLean = steer * 0.28 * Math.min(1, speedAbs / 45);
-      const lean = THREE.MathUtils.damp(s.lean, targetLean, 7, dt);
-
-      // Subtle suspension pitch: nose-dive under hard braking, rear squat under hard acceleration
-      const targetPitch = (s.throttle * 0.025 - s.brake * 0.042) * Math.min(1, 0.25 + speedAbs / 60);
-      const pitch = THREE.MathUtils.damp(s.pitch, targetPitch, 8, dt);
+      const lean = THREE.MathUtils.damp(s.lean, steer * 0.28 * Math.min(1, speedAbs / 45), 7, dt);
+      const pitch = THREE.MathUtils.damp(s.pitch, (s.throttle * 0.025 - s.brake * 0.042) * Math.min(1, 0.25 + speedAbs / 60), 8, dt);
 
       s.speed = speed;
       s.rpm = rpm;
@@ -200,39 +243,30 @@ export function PlayerController() {
 
       const [cx, cy, cz] = s.bikeTransform.position;
       if (!s.started) {
-        // Default 3P spawn framing: full 3D cafe racer, road, lake & sky clearly visible!
-        camera.position.set(cx, cy + 1.8, cz + 4.5);
-        camera.lookAt(cx, cy + 0.8, cz);
+        camera.position.set(cx + 2.2, cy + 1.85, cz + 4.4);
+        camera.lookAt(cx, cy + 0.9, cz);
       } else if (s.cameraMode === 'FIRST_PERSON') {
         const fwdX = -Math.sin(rotY);
         const fwdZ = -Math.cos(rotY);
-        const bumpAmp = isOffRoad ? 0.016 : 0.005;
-        const bob = Math.sin(t * (isOffRoad ? 22 : 14)) * bumpAmp * Math.min(1, speedAbs / 24);
+        const bob = Math.sin(t * (s.isOffRoad ? 22 : 14)) * (s.isOffRoad ? 0.015 : 0.005) * Math.min(1, speedAbs / 24);
         camera.position.set(cx - fwdX * 0.22, cy + 1.38 + bob, cz - fwdZ * 0.22);
         _lookAt.set(cx + fwdX * 14, cy + 1.12 + pitch * 1.4, cz + fwdZ * 14);
         camera.lookAt(_lookAt);
         camera.rotation.z = lean * 0.36;
       } else {
-        // Spring-damped 3rd-person chase camera behind & slightly above the bike
         const orbitYaw = rotY + s.cameraYawOffset;
-        _camTarget.set(
-          cx + Math.sin(orbitYaw) * 4.5,
-          cy + 1.85 - pitch * 0.6,
-          cz + Math.cos(orbitYaw) * 4.5
-        );
+        _camTarget.set(cx + Math.sin(orbitYaw) * 4.6, cy + 2.05 - pitch * 0.5, cz + Math.cos(orbitYaw) * 4.6);
         camera.position.x = THREE.MathUtils.damp(camera.position.x, _camTarget.x, 7.5, dt);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, _camTarget.y, 7.5, dt);
         camera.position.z = THREE.MathUtils.damp(camera.position.z, _camTarget.z, 7.5, dt);
-        _lookAt.set(cx, cy + 0.85, cz);
+        _lookAt.set(cx, cy + 0.95, cz);
         camera.lookAt(_lookAt);
       }
     } else {
-      // ON_FOOT Free-Roam Walking (smooth eye-height exploration)
       const [px, py, pz] = s.playerPosition;
       const moveSpeed = s.input.sprint ? 9.2 : 4.4;
       const fwd = (s.input.forward ? 1 : 0) - (s.input.backward ? 1 : 0);
       const strafe = (s.input.right ? 1 : 0) - (s.input.left ? 1 : 0);
-
       let nx = px;
       let nz = pz;
       if (fwd !== 0 || strafe !== 0) {
@@ -241,14 +275,13 @@ export function PlayerController() {
         nx += (-sinY * fwd + cosY * strafe) * moveSpeed * dt;
         nz += (-cosY * fwd - sinY * strafe) * moveSpeed * dt;
       }
-      nx = Math.max(-520, Math.min(520, nx));
-      nz = Math.max(-520, Math.min(520, nz));
+      const g = sampleGroundHeight(nx, nz, py - 1.65);
       s.playerPosition[0] = nx;
-      s.playerPosition[1] = 1.65;
+      s.playerPosition[1] = THREE.MathUtils.damp(py, g.y + 1.65, 14, dt);
       s.playerPosition[2] = nz;
 
       const walkBob = (fwd !== 0 || strafe !== 0) ? Math.sin(t * 9.5) * 0.045 : 0;
-      camera.position.set(nx, py + walkBob, nz);
+      camera.position.set(nx, s.playerPosition[1] + walkBob, nz);
       camera.rotation.order = 'YXZ';
       camera.rotation.y = s.playerYaw;
       camera.rotation.x = s.playerPitch;
@@ -258,7 +291,6 @@ export function PlayerController() {
       s.nearBike = Math.hypot(nx - bx, nz - bz) < 4.0;
     }
 
-    // Nearby roadside stop detection (works both ON_BIKE and ON_FOOT!)
     const actorX = s.mode === 'ON_BIKE' ? s.bikeTransform.position[0] : s.playerPosition[0];
     const actorZ = s.mode === 'ON_BIKE' ? s.bikeTransform.position[2] : s.playerPosition[2];
     let foundStop = null;
@@ -272,29 +304,12 @@ export function PlayerController() {
     s.activeStop = foundStop;
 
     const isWalking = s.mode === 'ON_FOOT' && (s.input.forward || s.input.backward || s.input.left || s.input.right);
-    audioEngine.update(dt, {
-      speed: Math.abs(s.speed),
-      rpm: s.rpm,
-      throttle: s.throttle,
-      onBike: s.mode === 'ON_BIKE',
-      started: s.started,
-      walking: isWalking,
-    });
+    audioEngine.update(dt, { speed: Math.abs(s.speed), rpm: s.rpm, throttle: s.throttle, onBike: s.mode === 'ON_BIKE', started: s.started, walking: isWalking });
 
-    // Throttled HUD sync (~8 Hz)
     hudSyncRef.current += dt;
     if (hudSyncRef.current > 0.12 && s.started) {
       hudSyncRef.current = 0;
-      useGameStore.setState({
-        speed: Math.round(Math.abs(s.speed)),
-        gear: s.gear,
-        fuel: Math.round(s.fuel),
-        warmth: Math.round(s.warmth),
-        checkpointIdx: s.checkpointIdx,
-        activeStop: s.activeStop,
-        odometerKm: s.odometerKm,
-        nearBike: s.nearBike,
-      });
+      useGameStore.setState({ speed: Math.round(Math.abs(s.speed)), gear: s.gear, fuel: Math.round(s.fuel), warmth: Math.round(s.warmth), checkpointIdx: s.checkpointIdx, activeStop: s.activeStop, odometerKm: s.odometerKm, nearBike: s.nearBike });
     }
   });
 
