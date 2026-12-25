@@ -173,9 +173,9 @@ export function PlayerController() {
 
       const [cx, cy, cz] = s.bikeTransform.position;
       if (!s.started) {
-        const a = t * 0.22 + 0.62;
-        camera.position.set(cx + Math.sin(a) * 3.7, cy + 1.48, cz + Math.cos(a) * 3.7);
-        camera.lookAt(cx, cy + 0.85, cz);
+        // Default 3P spawn framing: full 3D cafe racer, road, lake & sky clearly visible!
+        camera.position.set(cx, cy + 1.8, cz + 4.5);
+        camera.lookAt(cx, cy + 0.8, cz);
       } else if (s.cameraMode === 'FIRST_PERSON') {
         const fwdX = -Math.sin(rotY);
         const fwdZ = -Math.cos(rotY);
@@ -186,17 +186,17 @@ export function PlayerController() {
         camera.lookAt(_lookAt);
         camera.rotation.z = lean * 0.36;
       } else {
-        // Spring-damped 3rd-person chase camera with smooth corner lag
+        // Spring-damped 3rd-person chase camera behind & slightly above the bike
         const orbitYaw = rotY + s.cameraYawOffset;
         _camTarget.set(
-          cx + Math.sin(orbitYaw) * 4.2,
-          cy + 1.95 - pitch * 0.6,
-          cz + Math.cos(orbitYaw) * 4.2
+          cx + Math.sin(orbitYaw) * 4.5,
+          cy + 1.85 - pitch * 0.6,
+          cz + Math.cos(orbitYaw) * 4.5
         );
         camera.position.x = THREE.MathUtils.damp(camera.position.x, _camTarget.x, 7.5, dt);
         camera.position.y = THREE.MathUtils.damp(camera.position.y, _camTarget.y, 7.5, dt);
         camera.position.z = THREE.MathUtils.damp(camera.position.z, _camTarget.z, 7.5, dt);
-        _lookAt.set(cx, cy + 0.92, cz);
+        _lookAt.set(cx, cy + 0.85, cz);
         camera.lookAt(_lookAt);
       }
     } else {

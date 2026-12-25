@@ -136,8 +136,8 @@ export function RoadsideStops() {
 
   return (
     <group name="ladakh_roadside_stops">
-      {/* 1. LADAKH CHAI TAPRI (Right pull-off, easy to spot straight ahead!) */}
-      <group position={[11.5, 0, -28]} rotation={[0, -Math.PI / 2, 0]}>
+      {/* 1. LADAKH CHAI TAPRI (Right shoulder pull-off right beside asphalt!) */}
+      <group position={[9.4, 0.0, -24]} rotation={[0, -Math.PI / 2, 0]}>
         {/* Gravel pull-off apron */}
         <mesh material={gravelMat} position={[0, -0.02, 2.2]} receiveShadow>
           <boxGeometry args={[12, 0.08, 9]} />
@@ -192,7 +192,7 @@ export function RoadsideStops() {
       </group>
 
       {/* 2. PANGONG VIEW DHABA (Left pull-off overlooking the turquoise lake!) */}
-      <group position={[-13.5, 0, -68]} rotation={[0, Math.PI / 2, 0]}>
+      <group position={[-10.2, 0.0, -54]} rotation={[0, Math.PI / 2, 0]}>
         <mesh material={gravelMat} position={[0, -0.02, 2.5]} receiveShadow>
           <boxGeometry args={[18, 0.08, 12]} />
         </mesh>
