@@ -32,11 +32,39 @@ export function HUD() {
   const setInput = useGameStore((s) => s.setInput);
 
   const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     const detected = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     setIsTouchDevice(detected);
   }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      const el = document.documentElement;
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      } else {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen rejection on restricted embedded contexts
+    }
+  };
 
   useEffect(() => {
     audioEngine.setMuted(isMuted);
@@ -222,6 +250,14 @@ export function HUD() {
                 className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/40 text-sm text-white backdrop-blur-sm transition active:scale-95"
               >
                 {isMuted ? '🔇' : '🔊'}
+              </button>
+              <button
+                onClick={toggleFullscreen}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/40 text-sm font-bold text-white backdrop-blur-sm transition active:scale-95 hover:border-amber-400"
+              >
+                {isFullscreen ? '⤫' : '⛶'}
               </button>
               <button
                 onClick={toggleSettings}
