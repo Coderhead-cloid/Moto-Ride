@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useGameStore } from '../store/useGameStore';
+import { BIKES, CHECKPOINTS, ROADSIDE_STOPS, useGameStore } from '../store/useGameStore';
 import { audioEngine } from '../utils/audio';
 
 const _camTarget = new THREE.Vector3();
@@ -11,6 +11,8 @@ export function PlayerController() {
   const { camera, gl, size } = useThree();
   const dragRef = useRef({ active: false, pointerId: null, lastX: 0, lastY: 0 });
   const hudSyncRef = useRef(0);
+  const lastGearRef = useRef(1);
+  const lastBikeRef = useRef('');
 
   // Smooth multi-touch safe mouse/touch drag look (works for ON_FOOT right-side look & 3rd-person orbit!)
   useEffect(() => {
@@ -146,6 +148,31 @@ export function PlayerController() {
 
       const speedAbs = Math.abs(s.speed);
       const gear = speedAbs < 2 ? 1 : Math.min(5, Math.ceil((speedAbs / 160) * 5));
+      if (gear !== lastGearRef.current && s.started) {
+        audioEngine.playShiftBlip();
+        lastGearRef.current = gear;
+      }
+
+      // Sync bike-specific engine sound profile
+      if (s.selectedBikeId !== lastBikeRef.current) {
+        lastBikeRef.current = s.selectedBikeId;
+        const bCfg = BIKES.find((b) => b.id === s.selectedBikeId);
+        audioEngine.setEngineProfile(bCfg?.engineProfile || 'twin_deep');
+      }
+
+      // Survival loop: gentle Fuel & high-altitude Warmth drain while riding
+      if (s.started && speedAbs > 1) {
+        s.fuel = Math.max(0, s.fuel - (speedAbs / 3.6) * dt * 0.045);
+        s.warmth = Math.max(0, s.warmth - dt * 0.25);
+      }
+
+      // Checkpoint progression
+      const curCp = CHECKPOINTS[s.checkpointIdx];
+      if (curCp && s.bikeTransform.position[2] <= curCp.z + 6) {
+        s.checkpointIdx = Math.min(CHECKPOINTS.length - 1, s.checkpointIdx + 1);
+        useGameStore.getState().showToast(`✅ Reached ${curCp.name}!`);
+        audioEngine.playChime();
+      }
       const span = 160 / 5;
       const frac = speedAbs < 1 ? 0 : (speedAbs % span) / span;
       const targetRpm = Math.min(8500, 1100 + (speedAbs < 1 ? 0 : 1700 + frac * 5400) + s.throttle * 420);
@@ -231,12 +258,27 @@ export function PlayerController() {
       s.nearBike = Math.hypot(nx - bx, nz - bz) < 4.0;
     }
 
+    // Nearby roadside stop detection (works both ON_BIKE and ON_FOOT!)
+    const actorX = s.mode === 'ON_BIKE' ? s.bikeTransform.position[0] : s.playerPosition[0];
+    const actorZ = s.mode === 'ON_BIKE' ? s.bikeTransform.position[2] : s.playerPosition[2];
+    let foundStop = null;
+    for (let i = 0; i < ROADSIDE_STOPS.length; i++) {
+      const st = ROADSIDE_STOPS[i];
+      if (Math.hypot(actorX - st.pos[0], actorZ - st.pos[2]) <= st.radius) {
+        foundStop = st;
+        break;
+      }
+    }
+    s.activeStop = foundStop;
+
+    const isWalking = s.mode === 'ON_FOOT' && (s.input.forward || s.input.backward || s.input.left || s.input.right);
     audioEngine.update(dt, {
       speed: Math.abs(s.speed),
       rpm: s.rpm,
       throttle: s.throttle,
       onBike: s.mode === 'ON_BIKE',
       started: s.started,
+      walking: isWalking,
     });
 
     // Throttled HUD sync (~8 Hz)
@@ -246,6 +288,10 @@ export function PlayerController() {
       useGameStore.setState({
         speed: Math.round(Math.abs(s.speed)),
         gear: s.gear,
+        fuel: Math.round(s.fuel),
+        warmth: Math.round(s.warmth),
+        checkpointIdx: s.checkpointIdx,
+        activeStop: s.activeStop,
         odometerKm: s.odometerKm,
         nearBike: s.nearBike,
       });

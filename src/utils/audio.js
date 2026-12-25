@@ -10,10 +10,13 @@ class AudioEngine {
     this.engineGain = null;
     this.windFilter = null;
     this.windGain = null;
+    this.noiseBuf = null;
     this.unlocked = false;
     this.muted = false;
     this.ambientEnabled = true;
+    this.engineProfile = 'twin_deep';
     this.chirpTimer = 1.6;
+    this.stepTimer = 0;
   }
 
   unlock() {
@@ -33,11 +36,10 @@ class AudioEngine {
       this.master.gain.value = this.muted ? 0 : 0.36;
       this.master.connect(this.ctx.destination);
 
-      // Engine rumble synth
       this.engineFilter = this.ctx.createBiquadFilter();
       this.engineFilter.type = 'lowpass';
       this.engineFilter.frequency.value = 280;
-      this.engineFilter.Q.value = 2.1;
+      this.engineFilter.Q.value = 2.2;
 
       this.engineGain = this.ctx.createGain();
       this.engineGain.gain.value = 0;
@@ -57,14 +59,14 @@ class AudioEngine {
       this.osc1.start();
       this.osc2.start();
 
-      // High-altitude wind noise
+      // Shared noise buffer for wind & footsteps
       const len = this.ctx.sampleRate * 2;
-      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const data = buf.getChannelData(0);
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = this.noiseBuf.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 
       const windSrc = this.ctx.createBufferSource();
-      windSrc.buffer = buf;
+      windSrc.buffer = this.noiseBuf;
       windSrc.loop = true;
 
       this.windFilter = this.ctx.createBiquadFilter();
@@ -86,6 +88,10 @@ class AudioEngine {
     }
   }
 
+  setEngineProfile(profile) {
+    this.engineProfile = profile || 'twin_deep';
+  }
+
   setMuted(muted) {
     this.muted = muted;
     Howler.mute(muted);
@@ -96,6 +102,83 @@ class AudioEngine {
 
   setAmbientEnabled(enabled) {
     this.ambientEnabled = enabled;
+  }
+
+  playHorn() {
+    if (!this.ctx || !this.master || this.muted) return;
+    const t = this.ctx.currentTime;
+    for (const f of [392, 494]) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      const lp = this.ctx.createBiquadFilter();
+      osc.type = 'sawtooth';
+      osc.frequency.value = f;
+      lp.type = 'lowpass';
+      lp.frequency.value = 1400;
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
+      gain.gain.setValueAtTime(0.11, t + 0.25);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.33);
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(this.master);
+      osc.start(t);
+      osc.stop(t + 0.35);
+    }
+  }
+
+  playShiftBlip() {
+    if (!this.ctx || !this.master || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(160, t);
+    osc.frequency.exponentialRampToValueAtTime(85, t + 0.09);
+    g.gain.setValueAtTime(0.14, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + 0.11);
+  }
+
+  playChime() {
+    if (!this.ctx || !this.master || this.muted) return;
+    const t = this.ctx.currentTime;
+    [523.25, 659.25, 783.99].forEach((f, idx) => {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      const s = t + idx * 0.075;
+      g.gain.setValueAtTime(0.001, s);
+      g.gain.linearRampToValueAtTime(0.1, s + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, s + 0.28);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(s);
+      osc.stop(s + 0.3);
+    });
+  }
+
+  _playFootstep() {
+    if (!this.ctx || !this.master || !this.noiseBuf || this.muted) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 650 + Math.random() * 350;
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.08, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.master);
+    src.start(t);
+    src.stop(t + 0.1);
   }
 
   _playBirdChirp(volume) {
@@ -128,7 +211,7 @@ class AudioEngine {
     }
   }
 
-  update(dt, { speed = 0, rpm = 1100, throttle = 0, onBike = true, started = false }) {
+  update(dt, { speed = 0, rpm = 1100, throttle = 0, onBike = true, started = false, walking = false }) {
     if (!this.unlocked || !this.ctx) return;
     const t = this.ctx.currentTime;
 
@@ -138,8 +221,13 @@ class AudioEngine {
       return;
     }
 
+    const baseMap = { thump: 32, twin_deep: 40, boxer: 46, rally: 58 };
+    const spanMap = { thump: 85, twin_deep: 108, boxer: 118, rally: 155 };
+    const base = baseMap[this.engineProfile] || 40;
+    const span = spanMap[this.engineProfile] || 108;
+
     const rpmNorm = Math.min(1, Math.max(0, (rpm - 1100) / 7400));
-    const freq = 38 + rpmNorm * 108 + throttle * 9;
+    const freq = base + rpmNorm * span + throttle * 10;
 
     this.osc1.frequency.setTargetAtTime(freq, t, 0.04);
     this.osc2.frequency.setTargetAtTime(freq * 0.5, t, 0.04);
@@ -151,7 +239,18 @@ class AudioEngine {
     this.windFilter.frequency.setTargetAtTime(280 + speedNorm * 1100, t, 0.09);
     this.windGain.gain.setTargetAtTime(windLevel, t, 0.12);
 
-    // Organic high-altitude bird chirps (louder when stopped / walking near lake & chai tapri)
+    // Gravel footsteps when walking ON_FOOT
+    if (!onBike && walking) {
+      this.stepTimer -= dt;
+      if (this.stepTimer <= 0) {
+        this._playFootstep();
+        this.stepTimer = 0.44;
+      }
+    } else {
+      this.stepTimer = 0.1;
+    }
+
+    // Organic high-altitude bird chirps
     this.chirpTimer -= dt;
     if (this.chirpTimer <= 0) {
       const chirpVol = onBike ? Math.max(0.015, 0.09 * (1 - speedNorm * 0.8)) : 0.11;

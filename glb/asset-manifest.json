@@ -1,0 +1,81 @@
+{
+  "asset": "CH_RepsolRider",
+  "generated": "2026-12-25T13:28:11",
+  "blender": "5.3.1",
+  "source": "c:\\Users\\hp\\Desktop\\3D\\CH_RepsolRider\\CH_RepsolRider_baked.blend",
+  "target_engine": "generic",
+  "units": {
+    "system": "METRIC",
+    "scale_length": 1.0,
+    "authoring_up": "Z",
+    "authoring_forward": "-Y",
+    "export_up": "Y",
+    "export_forward": "+Z",
+    "note": "glTF converts Z up to Y up; a subject facing -Y in Blender faces +Z in glTF"
+  },
+  "target_height_m": null,
+  "bounds_m": {
+    "min": [
+      -0.3072,
+      -0.1597,
+      0.0
+    ],
+    "max": [
+      0.3072,
+      0.1649,
+      1.78
+    ],
+    "size": [
+      0.6143,
+      0.3247,
+      1.78
+    ]
+  },
+  "files": {
+    "all": "c:\\Users\\hp\\Desktop\\3D\\CH_RepsolRider\\exports\\CH_RepsolRider.glb"
+  },
+  "lods": [
+    {
+      "level": 0,
+      "objects": [
+        "CH_RepsolRider_Body_LOD0",
+        "CH_RepsolRider_Helmet_LOD0",
+        "CH_RepsolRider_Visor_LOD0"
+      ],
+      "tris": 7852
+    }
+  ],
+  "materials": [
+    "MAT_Dark_Visor",
+    "MAT_Repsol_Livery"
+  ],
+  "textures": [
+    {
+      "name": "rider_atlas.png",
+      "size": [
+        2048,
+        1024
+      ],
+      "colorspace": "sRGB",
+      "packed": true,
+      "filepath": "c:\\Users\\hp\\Desktop\\3D\\CH_RepsolRider\\textures\\rider_atlas.png"
+    }
+  ],
+  "texture_contract": {
+    "basecolor": "sRGB",
+    "normal": "Non-Color, tangent space, OpenGL +Y",
+    "roughness": "Non-Color",
+    "metallic": "Non-Color",
+    "ao": "Non-Color",
+    "packed_channels": "none by default; document any ORM packing here"
+  },
+  "skeleton": [],
+  "sockets": [],
+  "colliders": [],
+  "animation_contract": "animation-contract.json",
+  "inferred_from_no_reference": [
+    "side seam blending between front and back turnaround panels",
+    "3D depth profiles of chest/speed hump/boots"
+  ],
+  "dependencies": []
+}
