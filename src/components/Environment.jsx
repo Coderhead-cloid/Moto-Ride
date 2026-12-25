@@ -1,13 +1,13 @@
 import React, { useMemo } from 'react';
-import { useGLTF } from '@react-three/drei';
+import { Html, useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import { ENVIRONMENTS, useGameStore } from '../store/useGameStore';
 
-// Global mesh registries used by PlayerController's real downward Raycaster (no guessing, no clipping!)
+// Global mesh registries used by PlayerController's downward Raycaster
 export const worldPhysics = {
   roadMeshes: [],
   solidMeshes: [],
-  bounds: { minX: -12, maxX: 16, minZ: -245, maxZ: -2 },
+  bounds: { minX: -12, maxX: 16, minZ: -255, maxZ: -2 },
 };
 
 class EnvErrorBoundary extends React.Component {
@@ -21,7 +21,13 @@ class EnvErrorBoundary extends React.Component {
   render() {
     if (this.state.error) {
       console.error('Failed to load environment GLB:', this.props.file, this.state.error);
-      return null;
+      return (
+        <Html center>
+          <div className="rounded-xl border border-red-400 bg-black/85 px-4 py-3 text-center text-xs font-bold text-red-200 shadow-xl">
+            Failed to load {this.props.file}
+          </div>
+        </Html>
+      );
     }
     return this.props.children;
   }
@@ -40,13 +46,16 @@ function RealLadakhWorld({ envCfg }) {
       if (obj.isMesh) {
         const n = (obj.name || '').toLowerCase();
         obj.receiveShadow = true;
-        obj.castShadow = n.includes('boulder') || n.includes('detail') || n.includes('peak');
+        obj.castShadow = n.includes('boulder') || n.includes('detail');
         obj.frustumCulled = false;
 
-        if (obj.material && obj.material.isMeshStandardMaterial) {
+        // Preserve ALL real baked Blender PBR textures & colors!
+        if (obj.material) {
           obj.material.side = THREE.DoubleSide;
-          obj.material.envMapIntensity = 0.72;
-          obj.material.needsUpdate = true;
+          if (obj.material.isMeshStandardMaterial) {
+            obj.material.envMapIntensity = 0.85;
+            obj.material.needsUpdate = true;
+          }
         }
 
         if (n.includes('road') || n.includes('shoulder')) {
@@ -57,7 +66,6 @@ function RealLadakhWorld({ envCfg }) {
       }
     });
 
-    // Compute exact drivable bounds from the real road mesh(es)
     const roadBox = new THREE.Box3();
     for (const rm of roads) {
       rm.updateMatrixWorld(true);
@@ -75,9 +83,7 @@ function RealLadakhWorld({ envCfg }) {
       };
     }
 
-    console.log(
-      `[Environment] Loaded REAL GLB: ${envCfg.envFile} | roads=${roads.length} | solids=${solids.length} | roadZ=(${roadBox.min.z.toFixed(1)} .. ${roadBox.max.z.toFixed(1)})`
-    );
+    console.log(`[Environment] Loaded REAL GLB: ${envCfg.envFile} | roads=${roads.length} | solids=${solids.length}`);
     return clone;
   }, [gltf, envCfg]);
 
@@ -90,8 +96,22 @@ export function EnvironmentWorld() {
 
   return (
     <group name="real_ladakh_world">
+      {/* Subtle safety basin water & distant backdrop so edges never show empty void */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[-40, -2.35, -140]}>
+        <planeGeometry args={[900, 900]} />
+        <meshStandardMaterial color="#138aa8" roughness={0.2} metalness={0.18} />
+      </mesh>
+
       <EnvErrorBoundary key={envCfg.id} file={envCfg.envFile}>
-        <React.Suspense fallback={null}>
+        <React.Suspense
+          fallback={
+            <Html center>
+              <div className="rounded-full border border-white/25 bg-black/75 px-5 py-2 text-xs font-extrabold tracking-wide text-amber-300 backdrop-blur-md">
+                Loading {envCfg.label}…
+              </div>
+            </Html>
+          }
+        >
           <RealLadakhWorld envCfg={envCfg} />
         </React.Suspense>
       </EnvErrorBoundary>

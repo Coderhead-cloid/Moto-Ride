@@ -21,7 +21,7 @@ class AssetErrorBoundary extends React.Component {
   }
 }
 
-// Real 3D Repsol Rider GLB (packed 2048x1024 sRGB atlas!)
+// Real 3D Repsol Rider GLB (keeps packed 2048x1024 sRGB atlas!)
 function RepsolRiderMesh() {
   const gltf = useGLTF('/glb/CH_RepsolRider.glb');
   const riderRef = useRef();
@@ -30,7 +30,6 @@ function RepsolRiderMesh() {
     const outer = new THREE.Group();
     const clone = gltf.scene.clone(true);
 
-    // Per asset-manifest.json: export_forward is +Z -> flip Math.PI to face -Z down the road!
     clone.rotation.y = Math.PI;
     clone.updateMatrixWorld(true);
 
@@ -46,30 +45,29 @@ function RepsolRiderMesh() {
     clone.position.z -= center.z;
     clone.position.y -= scaled.min.y;
 
-    let count = 0;
     clone.traverse((child) => {
       if (child.isMesh) {
-        count++;
         child.castShadow = true;
         child.receiveShadow = true;
         child.frustumCulled = false;
-        if (child.material && child.material.isMeshStandardMaterial) {
+        if (child.material) {
           child.material.side = THREE.DoubleSide;
-          child.material.envMapIntensity = 0.85;
-          child.material.needsUpdate = true;
+          if (child.material.isMeshStandardMaterial) {
+            child.material.envMapIntensity = 0.9;
+            child.material.needsUpdate = true;
+          }
         }
       }
     });
 
     outer.add(clone);
-    console.log(`[Rider] CH_RepsolRider.glb ready | meshes=${count} | rawH=${size.y.toFixed(2)}m | scale=${scale.toFixed(3)}`);
+    console.log(`[Rider] CH_RepsolRider.glb ready | rawH=${size.y.toFixed(2)}m | scale=${scale.toFixed(3)}`);
     return outer;
   }, [gltf]);
 
   useFrame(() => {
     if (!riderRef.current) return;
     const s = useGameStore.getState();
-    // Always visible in 3rd-person on the bike; hidden in 1st-person so helmet never clips camera!
     if (s.mode === 'ON_BIKE') {
       riderRef.current.visible = s.cameraMode === 'THIRD_PERSON';
       riderRef.current.position.set(0, 0.34, 0.22);
@@ -136,26 +134,6 @@ function ShoulderDust() {
   );
 }
 
-function createAutoPBRMaterial(meshName, bikeTankHex) {
-  const n = (meshName || '').toLowerCase();
-  if (n.includes('tank') || n.includes('fairing') || n.includes('panel') || n.includes('cowl') || n.includes('fender') || n.includes('shroud') || n.includes('body')) {
-    return new THREE.MeshPhysicalMaterial({ color: bikeTankHex, metalness: 0.42, roughness: 0.16, clearcoat: 1.0, clearcoatRoughness: 0.08, side: THREE.DoubleSide });
-  }
-  if (n.includes('tire') || n.includes('tyre') || n.includes('rubber') || n.includes('grip') || n.includes('boot')) {
-    return new THREE.MeshStandardMaterial({ color: '#18181b', metalness: 0.0, roughness: 0.88, side: THREE.DoubleSide });
-  }
-  if (n.includes('seat') || n.includes('saddle') || n.includes('leather')) {
-    return new THREE.MeshStandardMaterial({ color: '#5c3a21', metalness: 0.0, roughness: 0.72, side: THREE.DoubleSide });
-  }
-  if (n.includes('exhaust') || n.includes('pipe') || n.includes('muffler') || n.includes('chrome') || n.includes('rim') || n.includes('spoke') || n.includes('fork') || n.includes('bar') || n.includes('handle') || n.includes('mirror') || n.includes('cap') || n.includes('bezel') || n.includes('lever') || n.includes('disc') || n.includes('shock')) {
-    return new THREE.MeshStandardMaterial({ color: '#e5e7eb', metalness: 0.92, roughness: 0.14, side: THREE.DoubleSide });
-  }
-  if (n.includes('glass') || n.includes('lens') || n.includes('windscreen') || n.includes('visor')) {
-    return new THREE.MeshPhysicalMaterial({ color: '#e8f4fc', transparent: true, opacity: 0.45, roughness: 0.08, side: THREE.DoubleSide });
-  }
-  return new THREE.MeshStandardMaterial({ color: '#3f3f46', metalness: 0.7, roughness: 0.36, side: THREE.DoubleSide });
-}
-
 function LoadedMotorcycle({ bike }) {
   const gltf = useGLTF(bike.file);
   const rigRef = useRef();
@@ -169,7 +147,6 @@ function LoadedMotorcycle({ bike }) {
     const rawBox = new THREE.Box3().setFromObject(clone);
     const rawSize = rawBox.getSize(new THREE.Vector3());
 
-    // Preserve glTF -Z forward orientation; rotate PI/2 only if exported sideways (X > Z)
     let rotY = 0;
     if (rawSize.x > rawSize.z) rotY = Math.PI / 2;
     clone.rotation.y = rotY;
@@ -202,20 +179,19 @@ function LoadedMotorcycle({ bike }) {
           wheels.push(child);
         }
 
-        const mat = child.material;
-        const hasTexture = mat && (mat.map || mat.normalMap || mat.roughnessMap);
-        if (!hasTexture) {
-          child.material = createAutoPBRMaterial(child.name, bike.tankHex);
-        } else if (mat.isMeshStandardMaterial) {
-          mat.side = THREE.DoubleSide;
-          mat.envMapIntensity = 0.9;
-          mat.needsUpdate = true;
+        // Preserve ALL REAL exported Blender PBR materials & badges/plates!
+        if (child.material) {
+          child.material.side = THREE.DoubleSide;
+          if (child.material.isMeshStandardMaterial) {
+            child.material.envMapIntensity = 1.05;
+            child.material.needsUpdate = true;
+          }
         }
       }
     });
 
     outer.add(clone);
-    console.log(`[Motorcycle] Ready: ${bike.file} | meshes=${meshCount} | scale=${scale.toFixed(3)} | rotY=${rotY.toFixed(2)}`);
+    console.log(`[Motorcycle] Ready (Real PBR): ${bike.file} | meshes=${meshCount} | wheels=${wheels.length} | scale=${scale.toFixed(3)}`);
     return { preparedGroup: outer, wheelMeshes: wheels };
   }, [gltf, bike]);
 
