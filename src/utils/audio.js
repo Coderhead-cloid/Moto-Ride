@@ -1,0 +1,164 @@
+import { Howler } from 'howler';
+
+class AudioEngine {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.osc1 = null;
+    this.osc2 = null;
+    this.engineFilter = null;
+    this.engineGain = null;
+    this.windFilter = null;
+    this.windGain = null;
+    this.unlocked = false;
+    this.muted = false;
+    this.ambientEnabled = true;
+    this.chirpTimer = 1.6;
+  }
+
+  unlock() {
+    if (this.unlocked) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return;
+    }
+
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+
+    try {
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : 0.36;
+      this.master.connect(this.ctx.destination);
+
+      // Engine rumble synth
+      this.engineFilter = this.ctx.createBiquadFilter();
+      this.engineFilter.type = 'lowpass';
+      this.engineFilter.frequency.value = 280;
+      this.engineFilter.Q.value = 2.1;
+
+      this.engineGain = this.ctx.createGain();
+      this.engineGain.gain.value = 0;
+
+      this.osc1 = this.ctx.createOscillator();
+      this.osc1.type = 'sawtooth';
+      this.osc1.frequency.value = 46;
+
+      this.osc2 = this.ctx.createOscillator();
+      this.osc2.type = 'triangle';
+      this.osc2.frequency.value = 23;
+
+      this.osc1.connect(this.engineFilter);
+      this.osc2.connect(this.engineFilter);
+      this.engineFilter.connect(this.engineGain);
+      this.engineGain.connect(this.master);
+      this.osc1.start();
+      this.osc2.start();
+
+      // High-altitude wind noise
+      const len = this.ctx.sampleRate * 2;
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
+      const windSrc = this.ctx.createBufferSource();
+      windSrc.buffer = buf;
+      windSrc.loop = true;
+
+      this.windFilter = this.ctx.createBiquadFilter();
+      this.windFilter.type = 'bandpass';
+      this.windFilter.frequency.value = 340;
+      this.windFilter.Q.value = 0.85;
+
+      this.windGain = this.ctx.createGain();
+      this.windGain.gain.value = 0;
+
+      windSrc.connect(this.windFilter);
+      this.windFilter.connect(this.windGain);
+      this.windGain.connect(this.master);
+      windSrc.start();
+
+      this.unlocked = true;
+    } catch {
+      // ignore on restricted environments
+    }
+  }
+
+  setMuted(muted) {
+    this.muted = muted;
+    Howler.mute(muted);
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.36, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  setAmbientEnabled(enabled) {
+    this.ambientEnabled = enabled;
+  }
+
+  _playBirdChirp(volume) {
+    if (!this.ctx || !this.master || this.muted || !this.ambientEnabled || volume <= 0.005) return;
+    const t0 = this.ctx.currentTime;
+    const notes = 2 + Math.floor(Math.random() * 2);
+    const baseFreq = 2400 + Math.random() * 1400;
+
+    for (let i = 0; i < notes; i++) {
+      const start = t0 + i * (0.11 + Math.random() * 0.07);
+      const dur = 0.07 + Math.random() * 0.06;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+
+      const f1 = baseFreq + (Math.random() - 0.3) * 480;
+      const f2 = f1 + 420 + Math.random() * 540;
+      osc.frequency.setValueAtTime(f1, start);
+      osc.frequency.exponentialRampToValueAtTime(f2, start + dur * 0.55);
+      osc.frequency.exponentialRampToValueAtTime(f1 * 1.05, start + dur);
+
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(volume, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    }
+  }
+
+  update(dt, { speed = 0, rpm = 1100, throttle = 0, onBike = true, started = false }) {
+    if (!this.unlocked || !this.ctx) return;
+    const t = this.ctx.currentTime;
+
+    if (!started) {
+      this.engineGain.gain.setTargetAtTime(0, t, 0.12);
+      this.windGain.gain.setTargetAtTime(0, t, 0.12);
+      return;
+    }
+
+    const rpmNorm = Math.min(1, Math.max(0, (rpm - 1100) / 7400));
+    const freq = 38 + rpmNorm * 108 + throttle * 9;
+
+    this.osc1.frequency.setTargetAtTime(freq, t, 0.04);
+    this.osc2.frequency.setTargetAtTime(freq * 0.5, t, 0.04);
+    this.engineFilter.frequency.setTargetAtTime(220 + rpmNorm * 820 + throttle * 260, t, 0.05);
+    this.engineGain.gain.setTargetAtTime(onBike ? 0.075 + rpmNorm * 0.11 + throttle * 0.05 : 0.012, t, 0.08);
+
+    const speedNorm = Math.min(1, speed / 160);
+    const windLevel = this.ambientEnabled ? (onBike ? speedNorm * 0.22 : 0.04) : 0;
+    this.windFilter.frequency.setTargetAtTime(280 + speedNorm * 1100, t, 0.09);
+    this.windGain.gain.setTargetAtTime(windLevel, t, 0.12);
+
+    // Organic high-altitude bird chirps (louder when stopped / walking near lake & chai tapri)
+    this.chirpTimer -= dt;
+    if (this.chirpTimer <= 0) {
+      const chirpVol = onBike ? Math.max(0.015, 0.09 * (1 - speedNorm * 0.8)) : 0.11;
+      this._playBirdChirp(chirpVol);
+      this.chirpTimer = 1.9 + Math.random() * 3.4;
+    }
+  }
+}
+
+export const audioEngine = new AudioEngine();
